@@ -7,8 +7,11 @@ schivando clienti e operatori che riforniscono le corsie.
 
 ## Come si gioca
 
-- **WASD** o **frecce** per muoverti (le direzioni seguono gli assi dello schermo e scivolano
-  automaticamente lungo le corsie).
+- **WASD** o **frecce** su desktop.
+- **D-pad a schermo** su touch (compare da solo sui dispositivi con puntatore grosso).
+- **Tilt** (accelerometro): bottone in basso a sinistra, `Tilt: OFF` → `Tilt: ON`. Il primo
+  evento di orientamento diventa la posizione neutra: inclina il device di ~15° nella direzione
+  voluta. Su iOS il permesso sensori viene chiesto al primo tocco; serve HTTPS (Pages lo è).
 - **R** ricomincia il livello, **Enter/Spazio** conferma le schermate.
 
 Raccogli i prodotti della lista passando accanto allo scaffale giusto (il badge colorato con la
@@ -26,8 +29,9 @@ Gli urti con i clienti costano 2 secondi e mezzo secondo di stordimento.
 ## Struttura
 
 ```
-index.html          il gioco completo (CSS e JS inline, zero dipendenze)
-tests/headless.mjs  harness Node: DOM finto, 30 check su logica, eventi, livelli, fuzz
+index.html          redirect alla radice (il sito può restare puntato a /)
+docs/index.html     il gioco completo (CSS e JS inline, zero dipendenze)
+tests/headless.mjs  harness Node: DOM finto, 41 check su logica, eventi, touch, tilt, fuzz
 ```
 
 Test:
@@ -38,6 +42,6 @@ node tests/headless.mjs
 
 ## Note
 
-Tempi, velocità e penalità sono tarati a occhio nella prima versione: vanno rifiniti con un
-playtest reale. I livelli sono dati (`LEVELS` in `index.html`): mappa ASCII, prodotti, tempo,
-clienti e schedulazione degli eventi.
+Tempi, velocità, soglie del tilt e penalità sono tarati a occhio nella prima versione: vanno
+rifiniti con un playtest reale. I livelli sono dati (`LEVELS` in `docs/index.html`): mappa ASCII,
+prodotti, tempo, clienti e schedulazione degli eventi.

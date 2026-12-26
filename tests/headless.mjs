@@ -5,7 +5,14 @@ import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const HTML_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.html');
+const HTML_PATH = (() => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const rel of ['../docs/index.html', '../index.html', './index.html']) {
+    const p = path.resolve(here, rel);
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('index.html non trovato');
+})();
 const html = fs.readFileSync(HTML_PATH, 'utf8');
 const m = html.match(/<script>([\s\S]*)<\/script>/);
 if (!m) throw new Error('script non trovato');
@@ -26,15 +33,33 @@ function makeCtx2d() {
 }
 
 function makeEl(id) {
-  return {
+  const el = {
     id, _html: '', className: '', textContent: '', onclick: null, style: {},
-    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+    handlers: {},
+    classList: {
+      set: new Set(),
+      toggle(c, v) { if (v) this.set.add(c); else this.set.delete(c); },
+      add(c) { this.set.add(c); },
+      remove() { this.set.delete(c); },
+      contains(c) { return this.set.has(c); },
+    },
     querySelector() { return null; },
-    addEventListener() {},
+    addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); },
     get innerHTML() { return this._html; },
     set innerHTML(v) { this._html = v; },
   };
+  return el;
 }
+
+function makeBtn(dir) {
+  return {
+    dataset: { dir },
+    handlers: {},
+    addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); },
+    setPointerCapture() {},
+  };
+}
+const padButtons = ['u', 'l', 'r', 'd'].map(makeBtn);
 
 const els = new Map();
 const canvas = {
@@ -52,7 +77,16 @@ function getEl(id) {
 const winListeners = {};
 const windowObj = {
   devicePixelRatio: 1, innerWidth: 1000, innerHeight: 640,
+  screen: { orientation: { angle: 0 } },
+  DeviceOrientationEvent: function DeviceOrientationEvent() {},
+  matchMedia: () => ({ matches: false }),
   addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+  removeEventListener(type, fn) {
+    const arr = winListeners[type];
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  },
   __error: undefined,
 };
 const storage = new Map();
@@ -61,10 +95,22 @@ const localStorageObj = {
   setItem: (k, v) => storage.set(k, String(v)),
 };
 
+const bodyEl = {
+  classList: {
+    set: new Set(),
+    add(c) { this.set.add(c); },
+    contains(c) { return this.set.has(c); },
+  },
+};
+
 let rafCb = null;
 const ctx = vm.createContext({
   window: windowObj,
-  document: { getElementById: getEl },
+  document: {
+    getElementById: getEl,
+    querySelectorAll: (sel) => (sel === '#pad button' ? padButtons : []),
+    body: bodyEl,
+  },
   localStorage: localStorageObj,
   requestAnimationFrame: (cb) => { rafCb = cb; return 1; },
   setTimeout: () => 0,
@@ -241,8 +287,76 @@ try {
     if (G().mode !== 'playing') { game.startLevel(0, true); }
   }
 } catch (e) { fuzzErr = e; }
+dirs.forEach((k) => keyUp(k));   // il fuzz lascia tasti premuti: ripulisco prima dei test successivi
+step(2);
 check('fuzz 900 frame senza eccezioni', !fuzzErr, fuzzErr ? fuzzErr.stack : '');
 check('nessun window.__error', !windowObj.__error, String(windowObj.__error));
+
+/* ---------- touch: d-pad ---------- */
+game.startLevel(0, true);
+step(3);
+const padTest = (() => {
+  const p0 = { x: G().player.cx, y: G().player.cy };
+  const btn = padButtons[0]; // 'u'
+  btn.handlers.pointerdown.forEach((f) => f({ preventDefault() {}, pointerId: 1 }));
+  step(25);
+  btn.handlers.pointerup.forEach((f) => f({ preventDefault() {}, pointerId: 1 }));
+  step(8);
+  const p1 = G().player;
+  return { p0, p1: { x: p1.cx, y: p1.cy } };
+})();
+check('d-pad: il player si muove col tocco',
+  padTest.p1.x !== padTest.p0.x || padTest.p1.y !== padTest.p0.y,
+  JSON.stringify(padTest));
+check('d-pad "su": la cella sale sullo schermo (cx+cy cala)',
+  (padTest.p1.x + padTest.p1.y) < (padTest.p0.x + padTest.p0.y),
+  JSON.stringify(padTest));
+check('d-pad: il rilascio ferma il movimento',
+  (() => { const a = { x: G().player.cx, y: G().player.cy }; step(20);
+    return G().player.cx === a.x && G().player.cy === a.y; })(),
+  `player ${G().player.cx},${G().player.cy}`);
+check('body riceve la classe touch', bodyEl.classList.contains('touch'));
+
+/* ---------- tilt: accelerometro ---------- */
+game.startLevel(0, true);
+step(3);
+const tiltBtnEl = getEl('tiltBtn');
+check('bottone tilt registrato', (tiltBtnEl.handlers.click || []).length === 1);
+tiltBtnEl.handlers.click.forEach((f) => f());
+check('listener deviceorientation attivo', (winListeners['deviceorientation'] || []).length === 1);
+
+function fireOrient(beta, gamma) {
+  (winListeners['deviceorientation'] || []).slice().forEach((f) => f({ beta, gamma }));
+}
+function tiltMove(beta, gamma) {
+  const p0 = { x: G().player.cx, y: G().player.cy };
+  fireOrient(beta, gamma);
+  step(40);
+  const p = G().player;
+  return { d: (p.cx - p.cy) - (p0.x - p0.y), s: (p.cx + p.cy) - (p0.x + p0.y), from: p0, to: { x: p.cx, y: p.cy } };
+}
+
+fireOrient(90, 0);   // baseline (device in verticale)
+step(2);
+const tRight = tiltMove(90, 28);
+check('tilt a destra: muove a destra', tRight.d > 0, JSON.stringify(tRight) + ' tilt=' + JSON.stringify(game.tilt));
+fireOrient(90, 0); step(2);
+const tUp = tiltMove(58, 0);   // top del device inclinato in avanti
+check('tilt in avanti: muove in alto', tUp.s < 0, JSON.stringify(tUp));
+fireOrient(90, 0); step(2);
+const tNone = tiltMove(92, 3); // sotto la soglia: nessun movimento
+check('tilt sotto soglia: fermo', tNone.d === 0 && tNone.s === 0, JSON.stringify(tNone));
+
+/* rotazione schermo: in landscape gli assi ruotano */
+windowObj.screen.orientation.angle = 90;
+tiltBtnEl.handlers.click.forEach((f) => f());   // off (azzera base)
+tiltBtnEl.handlers.click.forEach((f) => f());   // on
+fireOrient(90, 0); step(2);                     // nuova baseline in landscape
+const tLand = tiltMove(90, -28);                // stesso tilt, schermo ruotato
+check('tilt in landscape: gli assi sono ruotati', tLand.s < 0 || tLand.d > 0, JSON.stringify(tLand));
+windowObj.screen.orientation.angle = 0;
+tiltBtnEl.handlers.click.forEach((f) => f());   // spegne
+check('tilt spento: listener rimosso', (winListeners['deviceorientation'] || []).length === 0);
 
 /* ---------- report ---------- */
 const failed = results.filter((r) => !r.ok);
